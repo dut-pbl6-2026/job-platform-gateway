@@ -909,4 +909,50 @@ public sealed class GatewayRoutingTests : IAsyncLifetime
 
         Assert.Equal(HttpStatusCode.OK, response.StatusCode);
     }
+
+    // ---- GET /api/search/jobs/semantic: raw kNN evaluation endpoint, admins only (each call runs the embedding model) ----
+
+    [Fact]
+    public async Task SemanticSearch_Anonymous_Returns401AndIsNotForwarded()
+    {
+        using var client = CreateClient();
+
+        var response = await client.SendAsync(Request("GET", "/api/search/jobs/semantic?q=java", role: null));
+
+        Assert.Equal(HttpStatusCode.Unauthorized, response.StatusCode);
+        Assert.DoesNotContain("GET /api/search/jobs/semantic", _forwarded);
+    }
+
+    [Fact]
+    public async Task SemanticSearch_NonAdmin_Returns403AndIsNotForwarded()
+    {
+        using var client = CreateClient();
+
+        var response = await client.SendAsync(Request("GET", "/api/search/jobs/semantic?q=java", "User"));
+
+        Assert.Equal(HttpStatusCode.Forbidden, response.StatusCode);
+        Assert.DoesNotContain("GET /api/search/jobs/semantic", _forwarded);
+    }
+
+    [Fact]
+    public async Task SemanticSearch_Admin_IsForwarded()
+    {
+        using var client = CreateClient();
+
+        var response = await client.SendAsync(Request("GET", "/api/search/jobs/semantic?q=java", "Admin"));
+
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        Assert.Contains("GET /api/search/jobs/semantic", _forwarded);
+    }
+
+    [Fact]
+    public async Task JobSearch_StaysAnonymous()
+    {
+        using var client = CreateClient();
+
+        var response = await client.SendAsync(Request("GET", "/api/search/jobs?q=java", role: null));
+
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        Assert.Contains("GET /api/search/jobs", _forwarded);
+    }
 }
