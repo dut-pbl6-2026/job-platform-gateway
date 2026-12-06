@@ -43,6 +43,7 @@ public class RouteContractTests : IClassFixture<GatewayTestFactory>
             "profiles|profile|/api/profiles/{**catch-all}||Authenticated|",
             "public-profile|profile|/api/profiles/{userId:guid}|GET||",
             "search|search|/api/search/{**catch-all}|GET|HEAD||",
+            "search-semantic|search|/api/search/jobs/semantic|GET|HEAD|Admin|-1",
     ];
 
     private readonly GatewayTestFactory _factory;

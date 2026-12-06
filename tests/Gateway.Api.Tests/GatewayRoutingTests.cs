@@ -843,16 +843,22 @@ public sealed class GatewayRoutingTests : IAsyncLifetime
     }
 
     [Fact]
-    public void RouteConfig_SearchRouteIsAnonymousReadOnly()
+    public void RouteConfig_SearchRoutesAreReadOnly_AndOnlySemanticNeedsAdmin()
     {
         var config = _factory.Services.GetRequiredService<IProxyConfigProvider>().GetConfig();
 
-        var searchRoutes = config.Routes.Where(r => r.Match.Path?.StartsWith("/api/search", StringComparison.Ordinal) == true).ToList();
-        var route = Assert.Single(searchRoutes);
-        Assert.Equal("search", route.ClusterId);
-        Assert.Null(route.AuthorizationPolicy);
-        Assert.NotNull(route.Match.Methods);
-        Assert.Equal(new[] { "GET", "HEAD" }, route.Match.Methods.OrderBy(m => m, StringComparer.Ordinal));
+        var searchRoutes = config.Routes
+            .Where(r => r.Match.Path?.StartsWith("/api/search", StringComparison.Ordinal) == true)
+            .ToDictionary(r => r.RouteId);
+        Assert.Equal(new[] { "search", "search-semantic" }, searchRoutes.Keys.OrderBy(k => k, StringComparer.Ordinal));
+        foreach (var route in searchRoutes.Values)
+        {
+            Assert.Equal("search", route.ClusterId);
+            Assert.NotNull(route.Match.Methods);
+            Assert.Equal(new[] { "GET", "HEAD" }, route.Match.Methods.OrderBy(m => m, StringComparer.Ordinal));
+        }
+        Assert.Null(searchRoutes["search"].AuthorizationPolicy);
+        Assert.Equal("Admin", searchRoutes["search-semantic"].AuthorizationPolicy);
     }
 
     private static string RevocationKey(Guid userId) => $"job-platform:auth:revoked-after:{userId:D}";
@@ -908,5 +914,51 @@ public sealed class GatewayRoutingTests : IAsyncLifetime
         var response = await client.GetAsync("/api/profiles/me");
 
         Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+    }
+
+    // ---- GET /api/search/jobs/semantic: raw kNN evaluation endpoint, admins only (each call runs the embedding model) ----
+
+    [Fact]
+    public async Task SemanticSearch_Anonymous_Returns401AndIsNotForwarded()
+    {
+        using var client = CreateClient();
+
+        var response = await client.SendAsync(Request("GET", "/api/search/jobs/semantic?q=java", role: null));
+
+        Assert.Equal(HttpStatusCode.Unauthorized, response.StatusCode);
+        Assert.DoesNotContain("GET /api/search/jobs/semantic", _forwarded);
+    }
+
+    [Fact]
+    public async Task SemanticSearch_NonAdmin_Returns403AndIsNotForwarded()
+    {
+        using var client = CreateClient();
+
+        var response = await client.SendAsync(Request("GET", "/api/search/jobs/semantic?q=java", "User"));
+
+        Assert.Equal(HttpStatusCode.Forbidden, response.StatusCode);
+        Assert.DoesNotContain("GET /api/search/jobs/semantic", _forwarded);
+    }
+
+    [Fact]
+    public async Task SemanticSearch_Admin_IsForwarded()
+    {
+        using var client = CreateClient();
+
+        var response = await client.SendAsync(Request("GET", "/api/search/jobs/semantic?q=java", "Admin"));
+
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        Assert.Contains("GET /api/search/jobs/semantic", _forwarded);
+    }
+
+    [Fact]
+    public async Task JobSearch_StaysAnonymous()
+    {
+        using var client = CreateClient();
+
+        var response = await client.SendAsync(Request("GET", "/api/search/jobs?q=java", role: null));
+
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        Assert.Contains("GET /api/search/jobs", _forwarded);
     }
 }
