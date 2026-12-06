@@ -16,27 +16,12 @@ public class GatewayEndpointsTests : IClassFixture<GatewayTestFactory>
     }
 
     [Fact]
-    public async Task HealthEndpoint_ReturnsAggregatedStatus()
+    public async Task ApiHealth_WithoutToken_Returns401()
     {
-        // Arrange
-        var client = _factory.CreateClient();
+        // The service list is for platform admins (see GatewayRoutingTests for the admin path).
+        var response = await _factory.CreateClient().GetAsync("/api/health");
 
-        // Act
-        var response = await client.GetAsync("/api/health");
-
-        // Assert
-        Assert.True(response.StatusCode == HttpStatusCode.OK || (int)response.StatusCode == 207);
-
-        var content = await response.Content.ReadAsStringAsync();
-        var json = JsonDocument.Parse(content);
-
-        Assert.True(json.RootElement.TryGetProperty("status", out var statusProp));
-        var status = statusProp.GetString();
-        Assert.True(status == "UP" || status == "DEGRADED");
-
-        Assert.True(json.RootElement.TryGetProperty("services", out var servicesProp));
-        Assert.Equal(JsonValueKind.Array, servicesProp.ValueKind);
-        Assert.True(servicesProp.GetArrayLength() > 0);
+        Assert.Equal(HttpStatusCode.Unauthorized, response.StatusCode);
     }
 
     [Fact]
@@ -119,7 +104,7 @@ public class GatewayEndpointsTests : IClassFixture<GatewayTestFactory>
     }
 
     [Fact]
-    public async Task Health_KeepsExistingContract()
+    public async Task Health_ReturnsStatusOnly()
     {
         var response = await _factory.CreateClient().GetAsync("/health");
 
@@ -128,7 +113,7 @@ public class GatewayEndpointsTests : IClassFixture<GatewayTestFactory>
         Assert.True(json.RootElement.TryGetProperty("status", out _));
         Assert.True(json.RootElement.TryGetProperty("version", out _));
         Assert.True(json.RootElement.TryGetProperty("uptimeSeconds", out _));
-        Assert.Equal(JsonValueKind.Array, json.RootElement.GetProperty("services").ValueKind);
+        Assert.False(json.RootElement.TryGetProperty("services", out _));
     }
 
     [Fact]

@@ -10,7 +10,8 @@
 
 ## Health, logging, quality
 
-- `GET /health` (and `/api/health`) — existing aggregated upstream status JSON.
+- `GET /health` — public overall status (`UP`/`DEGRADED`, version, uptime); used by the container healthcheck.
+- `GET /api/health` — same plus the per-service list (`name`, `status`, `latencyMs`); `Admin` role only. Upstream addresses are never returned. Both share one upstream probe per 5 seconds.
 - `GET /health/ready` — readiness: proxy routes/clusters loaded. Set `HEALTH_READY_CHECK_UPSTREAMS=true` to also probe upstream `/health` endpoints (reported as `Degraded`, never fails readiness).
 - Logging: Serilog, compact JSON on console outside Development. Every request gets an `X-Correlation-Id` (taken from the request if safe, generated otherwise, echoed in the response, attached to log lines). Authorization headers/tokens are never logged.
 - SonarCloud (optional): CI runs `dotnet-sonarscanner` only when the `SONAR_TOKEN` secret is available (skipped on fork PRs). Optional repo variables `SONAR_ORGANIZATION` (default `dut-pbl6-2026`) and `SONAR_PROJECT_KEY` (default `dut-pbl6-2026_job-platform-gateway`).
