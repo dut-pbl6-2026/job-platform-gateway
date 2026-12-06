@@ -843,16 +843,22 @@ public sealed class GatewayRoutingTests : IAsyncLifetime
     }
 
     [Fact]
-    public void RouteConfig_SearchRouteIsAnonymousReadOnly()
+    public void RouteConfig_SearchRoutesAreReadOnly_AndOnlySemanticNeedsAdmin()
     {
         var config = _factory.Services.GetRequiredService<IProxyConfigProvider>().GetConfig();
 
-        var searchRoutes = config.Routes.Where(r => r.Match.Path?.StartsWith("/api/search", StringComparison.Ordinal) == true).ToList();
-        var route = Assert.Single(searchRoutes);
-        Assert.Equal("search", route.ClusterId);
-        Assert.Null(route.AuthorizationPolicy);
-        Assert.NotNull(route.Match.Methods);
-        Assert.Equal(new[] { "GET", "HEAD" }, route.Match.Methods.OrderBy(m => m, StringComparer.Ordinal));
+        var searchRoutes = config.Routes
+            .Where(r => r.Match.Path?.StartsWith("/api/search", StringComparison.Ordinal) == true)
+            .ToDictionary(r => r.RouteId);
+        Assert.Equal(new[] { "search", "search-semantic" }, searchRoutes.Keys.OrderBy(k => k, StringComparer.Ordinal));
+        foreach (var route in searchRoutes.Values)
+        {
+            Assert.Equal("search", route.ClusterId);
+            Assert.NotNull(route.Match.Methods);
+            Assert.Equal(new[] { "GET", "HEAD" }, route.Match.Methods.OrderBy(m => m, StringComparer.Ordinal));
+        }
+        Assert.Null(searchRoutes["search"].AuthorizationPolicy);
+        Assert.Equal("Admin", searchRoutes["search-semantic"].AuthorizationPolicy);
     }
 
     private static string RevocationKey(Guid userId) => $"job-platform:auth:revoked-after:{userId:D}";
