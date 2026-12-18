@@ -159,6 +159,76 @@ public sealed class GatewayRoutingTests : IAsyncLifetime
         Assert.Equal(HttpStatusCode.OK, response.StatusCode);
     }
 
+    [Fact]
+    public async Task Health_Anonymous_ReturnsStatusWithoutServiceList()
+    {
+        using var client = CreateClient();
+
+        var response = await client.GetAsync("/health");
+
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        using var json = System.Text.Json.JsonDocument.Parse(await response.Content.ReadAsStringAsync());
+        Assert.True(json.RootElement.TryGetProperty("status", out _));
+        Assert.False(json.RootElement.TryGetProperty("services", out _));
+    }
+
+    [Fact]
+    public async Task ApiHealth_Anonymous_Returns401()
+    {
+        using var client = CreateClient();
+
+        var response = await client.GetAsync("/api/health");
+
+        Assert.Equal(HttpStatusCode.Unauthorized, response.StatusCode);
+    }
+
+    [Fact]
+    public async Task ApiHealth_NonAdmin_Returns403()
+    {
+        using var client = CreateClient();
+
+        var response = await client.SendAsync(Request("GET", "/api/health", "User"));
+
+        Assert.Equal(HttpStatusCode.Forbidden, response.StatusCode);
+    }
+
+    [Fact]
+    public async Task ApiHealth_Admin_ListsServicesWithoutUpstreamAddresses()
+    {
+        using var client = CreateClient();
+
+        var response = await client.SendAsync(Request("GET", "/api/health", "Admin"));
+
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        var body = await response.Content.ReadAsStringAsync();
+        using var json = System.Text.Json.JsonDocument.Parse(body);
+        var services = json.RootElement.GetProperty("services");
+        Assert.Equal(7, services.GetArrayLength());
+        foreach (var service in services.EnumerateArray())
+        {
+            Assert.True(service.TryGetProperty("name", out _));
+            Assert.True(service.TryGetProperty("status", out _));
+            Assert.True(service.TryGetProperty("latencyMs", out _));
+            Assert.False(service.TryGetProperty("url", out _));
+        }
+        Assert.DoesNotContain(_stubAddress, body, StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
+    public async Task Health_RepeatedWithinCacheWindow_ProbesUpstreamsOnce()
+    {
+        using var client = CreateClient();
+
+        await client.SendAsync(Request("GET", "/api/health", "Admin"));
+        var probesAfterFirst = _forwarded.Count(f => f == "GET /health");
+        await client.SendAsync(Request("GET", "/api/health", "Admin"));
+        await client.GetAsync("/health");
+        var probesAfterThird = _forwarded.Count(f => f == "GET /health");
+
+        Assert.True(probesAfterFirst > 0);
+        Assert.Equal(probesAfterFirst, probesAfterThird);
+    }
+
     [Theory]
     [InlineData("/api/profiles/me")]
     [InlineData("/api/applications/me")]

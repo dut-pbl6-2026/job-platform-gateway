@@ -251,6 +251,7 @@ if (string.Equals(builder.Configuration["HEALTH_READY_CHECK_UPSTREAMS"], "true",
 
 builder.Services.AddEndpointsApiExplorer();
 builder.Services.AddHttpClient();
+builder.Services.AddSingleton<UpstreamHealth>();
 
 var app = builder.Build();
 
@@ -282,49 +283,29 @@ app.UseAuthorization();
 
 var StartTime = DateTime.UtcNow;
 
-var healthHandler = async (IConfiguration config, IHttpClientFactory clientFactory) =>
+// /health is public (container healthcheck, uptime probes) and reports the overall state only.
+// /api/health adds the per-service list for the admin dashboard. Neither exposes upstream addresses,
+// and both share one probe per UpstreamHealth.CacheWindow.
+var healthSummary = async (UpstreamHealth health) =>
 {
-    var upstreams = new Dictionary<string, string>
-    {
-        { "auth", config["GATEWAY_UPSTREAM_AUTH"] ?? "http://localhost:5001" },
-        { "job", config["GATEWAY_UPSTREAM_JOB"] ?? "http://localhost:5002" },
-        { "search", config["GATEWAY_UPSTREAM_SEARCH"] ?? "http://localhost:5003" },
-        { "app", config["GATEWAY_UPSTREAM_APP"] ?? "http://localhost:5004" },
-        { "profile", config["GATEWAY_UPSTREAM_PROFILE"] ?? "http://localhost:5005" },
-        { "notif", config["GATEWAY_UPSTREAM_NOTIF"] ?? "http://localhost:5006" },
-        { "ai", config["GATEWAY_UPSTREAM_AI"] ?? "http://localhost:6000" }
-    };
-
-    var client = clientFactory.CreateClient();
-    client.Timeout = TimeSpan.FromSeconds(3);
-
-    var tasks = upstreams.Select(async u =>
-    {
-        var sw = System.Diagnostics.Stopwatch.StartNew();
-        string status = "DOWN";
-        try
-        {
-            var response = await client.GetAsync($"{u.Value}/health");
-            if (response.IsSuccessStatusCode)
-            {
-                status = "UP";
-            }
-        }
-        catch { }
-        sw.Stop();
-
-        return new { name = u.Key, status, latencyMs = sw.ElapsedMilliseconds, url = u.Value };
-    }).ToList();
-
-    var results = await Task.WhenAll(tasks);
-    bool allUp = results.All(r => r.status == "UP");
-
+    var services = await health.GetAsync();
     return Results.Ok(new
     {
-        status = allUp ? "UP" : "DEGRADED",
+        status = services.All(s => s.Status == "UP") ? "UP" : "DEGRADED",
+        version = "0.1.0",
+        uptimeSeconds = (long)(DateTime.UtcNow - StartTime).TotalSeconds
+    });
+};
+
+var healthDetail = async (UpstreamHealth health) =>
+{
+    var services = await health.GetAsync();
+    return Results.Ok(new
+    {
+        status = services.All(s => s.Status == "UP") ? "UP" : "DEGRADED",
         version = "0.1.0",
         uptimeSeconds = (long)(DateTime.UtcNow - StartTime).TotalSeconds,
-        services = results
+        services = services.Select(s => new { name = s.Name, status = s.Status, latencyMs = s.LatencyMs })
     });
 };
 
@@ -335,8 +316,8 @@ if (app.Configuration.GetValue("METRICS_ENABLED", !app.Environment.IsProduction(
     app.MapPrometheusScrapingEndpoint();
 }
 
-app.MapGet("/health", healthHandler);
-app.MapGet("/api/health", healthHandler);
+app.MapGet("/health", healthSummary);
+app.MapGet("/api/health", healthDetail).RequireAuthorization("Admin");
 app.MapHealthChecks("/health/ready", new HealthCheckOptions
 {
     Predicate = r => r.Tags.Contains(HealthCheckTags.Ready),
