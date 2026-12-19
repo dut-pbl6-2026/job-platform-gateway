@@ -23,7 +23,7 @@ var jwtMetadataAddress = builder.Configuration["Jwt:MetadataAddress"];
 if (string.IsNullOrWhiteSpace(jwtMetadataAddress))
     throw new InvalidOperationException("Jwt:MetadataAddress is required (env Jwt__MetadataAddress: auth-svc discovery URL, e.g. http://auth-svc:5001/.well-known/openid-configuration).");
 
-// Allow override via env GATEWAY_UPSTREAM_* for prod Render public URLs
+// Allow override via env GATEWAY_UPSTREAM_* for prod upstream addresses
 var upstreamAuth = builder.Configuration["GATEWAY_UPSTREAM_AUTH"];
 if (!string.IsNullOrEmpty(upstreamAuth))
 {
@@ -68,7 +68,7 @@ if (!string.IsNullOrEmpty(upstreamAi))
 }
 
 // CORS
-var corsOrigins = builder.Configuration["CORS_ORIGINS"] ?? "http://localhost:5173,http://localhost:3000,https://jp-web.vercel.app,https://job-platform-web.vercel.app";
+var corsOrigins = builder.Configuration["CORS_ORIGINS"] ?? "http://localhost:5173,http://localhost:3000";
 var origins = corsOrigins.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
 builder.Services.AddCors(o => o.AddPolicy("Default", p => p.WithOrigins(origins).AllowAnyHeader().AllowAnyMethod().AllowCredentials()));
 
@@ -243,7 +243,7 @@ builder.Services.AddOpenTelemetry()
             .AddPrometheusExporter();
     });
 
-// /health = existing liveness/upstream summary (Render healthCheckPath); /health/ready = readiness checks.
+// /health = existing liveness/upstream summary (container healthcheck); /health/ready = readiness checks.
 var healthChecks = builder.Services.AddHealthChecks()
     .AddCheck<ProxyConfigHealthCheck>("proxy-config", tags: [HealthCheckTags.Ready]);
 if (string.Equals(builder.Configuration["HEALTH_READY_CHECK_UPSTREAMS"], "true", StringComparison.OrdinalIgnoreCase))

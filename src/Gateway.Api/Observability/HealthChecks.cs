@@ -22,8 +22,8 @@ public sealed class ProxyConfigHealthCheck(IProxyConfigProvider provider) : IHea
 }
 
 /// <summary>
-/// Opt-in (HEALTH_READY_CHECK_UPSTREAMS=true) upstream probe. Cold Render free-tier upstreams are
-/// expected to be slow/down, so failures only report Degraded and never fail readiness.
+/// Opt-in (HEALTH_READY_CHECK_UPSTREAMS=true) upstream probe. Upstreams can be slow or down
+/// (cold starts), so failures only report Degraded and never fail readiness.
 /// </summary>
 public sealed class UpstreamsHealthCheck(IProxyConfigProvider provider, IHttpClientFactory clientFactory) : IHealthCheck
 {
