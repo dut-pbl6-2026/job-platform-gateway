@@ -81,7 +81,8 @@ public sealed class GatewayRoutingTests : IAsyncLifetime
             {
                 path = ctx.Request.Path.Value,
                 userId = ctx.Request.Headers["X-User-Id"].ToString(),
-                userRole = ctx.Request.Headers["X-User-Role"].ToString()
+                userRole = ctx.Request.Headers["X-User-Role"].ToString(),
+                authorization = ctx.Request.Headers.Authorization.ToString()
             });
         });
         await _stub.StartAsync();
@@ -331,6 +332,69 @@ public sealed class GatewayRoutingTests : IAsyncLifetime
         Assert.Contains($"\"path\":\"{path}\"", body);
         Assert.Contains("\"userId\":\"user-abc\"", body);
         Assert.Contains("\"userRole\":\"Recruiter\"", body);
+    }
+
+    private static HttpRequestMessage WithAccessCookie(string path, string token, bool transportHeader = true)
+    {
+        var request = new HttpRequestMessage(HttpMethod.Get, path);
+        request.Headers.Add("Cookie", $"__Host-jp_at={token}");
+        if (transportHeader) request.Headers.Add("X-Auth-Transport", "cookie");
+        return request;
+    }
+
+    [Fact]
+    public async Task ProtectedRoute_WithTheAccessCookieInCookieMode_AuthenticatesAndForwardsItAsBearer()
+    {
+        using var client = CreateClient();
+        var token = CreateToken(sub: "cookie-user", role: "User");
+
+        var response = await client.SendAsync(WithAccessCookie("/api/profiles/me", token));
+
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        var body = await response.Content.ReadAsStringAsync();
+        Assert.Contains("\"userId\":\"cookie-user\"", body);
+        Assert.Contains($"\"authorization\":\"Bearer {token}\"", body);
+    }
+
+    [Fact]
+    public async Task ProtectedRoute_WithTheAccessCookieButNoTransportHeader_Returns401()
+    {
+        using var client = CreateClient();
+        var token = CreateToken(sub: "cookie-user", role: "User");
+
+        var response = await client.SendAsync(WithAccessCookie("/api/profiles/me", token, transportHeader: false));
+
+        Assert.Equal(HttpStatusCode.Unauthorized, response.StatusCode);
+        Assert.DoesNotContain("GET /api/profiles/me", _forwarded);
+    }
+
+    [Fact]
+    public async Task ProtectedRoute_WithAnAuthorizationHeader_IgnoresTheAccessCookie()
+    {
+        using var client = CreateClient();
+        var headerToken = CreateToken(sub: "header-user", role: "User");
+        using var request = WithAccessCookie("/api/profiles/me", CreateToken(sub: "cookie-user", role: "User"));
+        request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", headerToken);
+
+        var response = await client.SendAsync(request);
+
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        var body = await response.Content.ReadAsStringAsync();
+        Assert.Contains("\"userId\":\"header-user\"", body);
+        Assert.Contains($"\"authorization\":\"Bearer {headerToken}\"", body);
+    }
+
+    [Fact]
+    public async Task AnonymousAuthRoute_WithTheAccessCookieInCookieMode_ForwardsItAsBearer()
+    {
+        // /api/auth/me is anonymous at the gateway; auth-svc validates the bearer itself.
+        using var client = CreateClient();
+        var token = CreateToken(sub: "cookie-user", role: "User");
+
+        var response = await client.SendAsync(WithAccessCookie("/api/auth/me", token));
+
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        Assert.Contains($"\"authorization\":\"Bearer {token}\"", await response.Content.ReadAsStringAsync());
     }
 
     [Fact]
