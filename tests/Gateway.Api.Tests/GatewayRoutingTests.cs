@@ -65,6 +65,17 @@ public sealed class GatewayRoutingTests : IAsyncLifetime
                 await ctx.Response.WriteAsync("event: done\ndata: {\"sessionId\":\"s-1\",\"done\":true}\n\n");
                 return;
             }
+            if (ctx.Request.Path == "/api/auth/refresh")
+            {
+                // auth-svc's cookie mode: rotates the HttpOnly refresh cookie and echoes what it received.
+                ctx.Response.Headers.Append("Set-Cookie", "__Secure-jp_rt=rotated; expires=Thu, 31 Dec 2026 00:00:00 GMT; path=/api/auth; secure; samesite=strict; httponly");
+                await ctx.Response.WriteAsJsonAsync(new
+                {
+                    cookie = ctx.Request.Headers.Cookie.ToString(),
+                    transport = ctx.Request.Headers["X-Auth-Transport"].ToString(),
+                });
+                return;
+            }
             ctx.Response.StatusCode = StatusCodes.Status200OK;
             await ctx.Response.WriteAsJsonAsync(new
             {
@@ -76,6 +87,7 @@ public sealed class GatewayRoutingTests : IAsyncLifetime
         await _stub.StartAsync();
         _stubAddress = _stub.Urls.First();
 
+        Environment.SetEnvironmentVariable("GATEWAY_UPSTREAM_AUTH", _stubAddress);
         Environment.SetEnvironmentVariable("GATEWAY_UPSTREAM_PROFILE", _stubAddress);
         Environment.SetEnvironmentVariable("GATEWAY_UPSTREAM_APP", _stubAddress);
         Environment.SetEnvironmentVariable("GATEWAY_UPSTREAM_NOTIF", _stubAddress);
@@ -89,6 +101,7 @@ public sealed class GatewayRoutingTests : IAsyncLifetime
     public async Task DisposeAsync()
     {
         _factory.Dispose();
+        Environment.SetEnvironmentVariable("GATEWAY_UPSTREAM_AUTH", null);
         Environment.SetEnvironmentVariable("GATEWAY_UPSTREAM_PROFILE", null);
         Environment.SetEnvironmentVariable("GATEWAY_UPSTREAM_APP", null);
         Environment.SetEnvironmentVariable("GATEWAY_UPSTREAM_NOTIF", null);
@@ -260,11 +273,31 @@ public sealed class GatewayRoutingTests : IAsyncLifetime
     [InlineData("/api/auth/verify-email")]
     public async Task AnonymousAuthSignupRoutes_PassWithoutToken(string path)
     {
-        // Auth upstream is not stubbed in this class, so the request may fail upstream (502); it must not be refused by the gateway.
+        // Whatever the upstream answers, the gateway itself must not refuse these anonymous routes.
         using var client = CreateClient();
         var response = await client.PostAsync(path, new StringContent("{}", Encoding.UTF8, "application/json"));
         Assert.NotEqual(HttpStatusCode.Unauthorized, response.StatusCode);
         Assert.NotEqual(HttpStatusCode.Forbidden, response.StatusCode);
+    }
+
+    [Fact]
+    public async Task AuthRefresh_ForwardsTheRefreshCookieAndReturnsTheRotatedOne()
+    {
+        // The web client keeps its refresh token in an HttpOnly cookie (auth-svc cookie mode). The gateway
+        // must pass the cookie and the opt-in header up, and the rotated Set-Cookie back, untouched.
+        using var client = CreateClient();
+        using var request = new HttpRequestMessage(HttpMethod.Post, "/api/auth/refresh");
+        request.Headers.Add("Cookie", "__Secure-jp_rt=current");
+        request.Headers.Add("X-Auth-Transport", "cookie");
+
+        var response = await client.SendAsync(request);
+
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        var body = await response.Content.ReadAsStringAsync();
+        Assert.Contains("\"cookie\":\"__Secure-jp_rt=current\"", body);
+        Assert.Contains("\"transport\":\"cookie\"", body);
+        var setCookie = Assert.Single(response.Headers.GetValues("Set-Cookie"));
+        Assert.Equal("__Secure-jp_rt=rotated; expires=Thu, 31 Dec 2026 00:00:00 GMT; path=/api/auth; secure; samesite=strict; httponly", setCookie);
     }
 
     [Fact]
