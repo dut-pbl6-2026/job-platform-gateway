@@ -1,10 +1,13 @@
+using System.Security.Claims;
 using Microsoft.Extensions.Options;
 
 namespace Gateway.Api.RateLimiting;
 
 /// <summary>
-/// Coarse per-client limiter for every request (including proxied ones), keyed by the client IP
-/// after forwarded-header resolution. Store errors fail open with a logged warning.
+/// Coarse limiter for every request (including proxied ones). A request with a valid access token is keyed
+/// by its user, so users behind one address (the MCP server, an office NAT) do not share a budget; every
+/// other request is keyed by the client IP after forwarded-header resolution. Store errors fail open with a
+/// logged warning.
 /// </summary>
 public sealed class RateLimitMiddleware(
     RequestDelegate next,
@@ -16,7 +19,7 @@ public sealed class RateLimitMiddleware(
 
     public async Task InvokeAsync(HttpContext context)
     {
-        var key = context.Connection.RemoteIpAddress?.ToString() ?? "unknown";
+        var key = PartitionKey(context);
 
         RateLimitCounter counter;
         try
@@ -50,5 +53,17 @@ public sealed class RateLimitMiddleware(
             title = "Too Many Requests",
             detail = "Quota exceeded. Please wait before retrying."
         }, context.RequestAborted);
+    }
+
+    private static string PartitionKey(HttpContext context)
+    {
+        var user = context.User;
+        var subject = user.Identity?.IsAuthenticated == true
+            ? user.FindFirstValue(ClaimTypes.NameIdentifier) ?? user.FindFirstValue("sub")
+            : null;
+
+        return subject is null
+            ? context.Connection.RemoteIpAddress?.ToString() ?? "unknown"
+            : $"user:{subject}";
     }
 }
