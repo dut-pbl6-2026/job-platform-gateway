@@ -7,3 +7,4 @@ obj/
 mise.toml.local
 INFISICAL_TOKEN
 .verification-packages/
+TestResults/
