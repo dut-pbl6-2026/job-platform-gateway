@@ -53,6 +53,7 @@ public sealed class UpstreamHealth
             { "app", _config["GATEWAY_UPSTREAM_APP"] ?? "http://localhost:5004" },
             { "profile", _config["GATEWAY_UPSTREAM_PROFILE"] ?? "http://localhost:5005" },
             { "notif", _config["GATEWAY_UPSTREAM_NOTIF"] ?? "http://localhost:5006" },
+            { "mcp", _config["GATEWAY_UPSTREAM_MCP"] ?? "http://localhost:5007" },
             { "ai", _config["GATEWAY_UPSTREAM_AI"] ?? "http://localhost:6000" }
         };
 

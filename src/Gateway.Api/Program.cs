@@ -61,6 +61,12 @@ if (!string.IsNullOrEmpty(upstreamNotif))
     builder.Configuration["ReverseProxy:Clusters:notif:Destinations:notif1:Address"] = upstreamNotif;
 }
 
+var upstreamMcp = builder.Configuration["GATEWAY_UPSTREAM_MCP"];
+if (!string.IsNullOrEmpty(upstreamMcp))
+{
+    builder.Configuration["ReverseProxy:Clusters:mcp:Destinations:mcp1:Address"] = upstreamMcp;
+}
+
 var upstreamAi = builder.Configuration["GATEWAY_UPSTREAM_AI"];
 if (!string.IsNullOrEmpty(upstreamAi))
 {
@@ -93,6 +99,12 @@ builder.Services.AddAuthentication(JwtBearerDefaults.AuthenticationScheme)
         // Reject access tokens issued before the user's revocation instant (written by auth-svc).
         o.Events = new JwtBearerEvents
         {
+            // Web cookie mode: the access token is an HttpOnly cookie (see AccessTokenCookie).
+            OnMessageReceived = context =>
+            {
+                context.Token ??= AccessTokenCookie.Read(context.Request);
+                return Task.CompletedTask;
+            },
             OnTokenValidated = async context =>
             {
                 if (!JwtClaimChecks.HasKidAndSubject(context.SecurityToken, context.Principal))
@@ -129,8 +141,8 @@ builder.Services.Configure<ForwardedHeadersOptions>(o =>
     ForwardedProxyTrust.Apply(o, forwardedProxyNetworks);
 });
 
-// Coarse DDoS/bot layer: per-client fixed window on every request (incl. YARP). Counters live in Redis
-// (see RedisRateLimitStore) so the limit holds across replicas.
+// Coarse DDoS/bot layer: fixed window per signed-in user, else per client IP, on every request (incl. YARP).
+// Counters live in Redis (see RedisRateLimitStore) so the limit holds across replicas.
 var rateLimitPerMinute = builder.Configuration.GetValue("GATEWAY_RATE_LIMIT_PER_MINUTE", 600);
 if (rateLimitPerMinute <= 0)
     throw new InvalidOperationException("GATEWAY_RATE_LIMIT_PER_MINUTE must be a positive integer.");
@@ -177,6 +189,12 @@ builder.Services.AddReverseProxy()
             utc.ProxyRequest.Headers.Remove("X-User-Company");
             utc.ProxyRequest.Headers.Remove("X-User-Email");
             utc.ProxyRequest.Headers.Remove("X-User-Name");
+
+            // Web cookie mode: upstream services read the bearer header, not the cookie.
+            if (AccessTokenCookie.Read(utc.HttpContext.Request) is { } cookieToken)
+            {
+                utc.ProxyRequest.Headers.Authorization = new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", cookieToken);
+            }
 
             // Propagate the (validated/generated) correlation id to upstream services.
             utc.ProxyRequest.Headers.Remove(CorrelationIdMiddleware.HeaderName);
@@ -265,7 +283,10 @@ app.Use(async (context, next) =>
     context.Response.Headers["X-Content-Type-Options"] = "nosniff";
     context.Response.Headers["X-Frame-Options"] = "DENY";
     context.Response.Headers["Referrer-Policy"] = "no-referrer";
-    context.Response.Headers["Content-Security-Policy"] = "default-src 'none'; frame-ancestors 'none'";
+    // auth-svc's sign-in and consent pages under /oauth load their own stylesheet, fonts and icon; no scripts.
+    context.Response.Headers["Content-Security-Policy"] = context.Request.Path.StartsWithSegments("/oauth")
+        ? "default-src 'none'; style-src 'self'; font-src 'self'; img-src 'self'; base-uri 'none'; frame-ancestors 'none'"
+        : "default-src 'none'; frame-ancestors 'none'";
 
     // HSTS matches the edge (Caddy): one year, includeSubDomains. Sent only over HTTPS outside Development.
     if (!app.Environment.IsDevelopment() && context.Request.IsHttps)
@@ -277,8 +298,8 @@ app.Use(async (context, next) =>
 });
 
 app.UseCors("Default");
-app.UseMiddleware<RateLimitMiddleware>();
 app.UseAuthentication();
+app.UseMiddleware<RateLimitMiddleware>(); // after authentication: the key is the verified user
 app.UseAuthorization();
 
 var StartTime = DateTime.UtcNow;

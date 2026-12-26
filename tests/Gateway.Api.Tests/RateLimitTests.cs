@@ -177,6 +177,22 @@ public class RateLimitTests
         Assert.Equal(["198.51.100.9"], store.Keys);
     }
 
+    [Theory]
+    [InlineData("sub")]
+    [InlineData(System.Security.Claims.ClaimTypes.NameIdentifier)]
+    public async Task Middleware_KeysAuthenticatedRequestsByUser(string claimType)
+    {
+        var store = new FakeStore(count: 1);
+        var (middleware, _, _) = Build(store);
+        var context = Context("198.51.100.9");
+        context.User = new System.Security.Claims.ClaimsPrincipal(new System.Security.Claims.ClaimsIdentity(
+            [new System.Security.Claims.Claim(claimType, "user-7")], "Bearer"));
+
+        await middleware.InvokeAsync(context);
+
+        Assert.Equal(["user:user-7"], store.Keys);
+    }
+
     [Fact]
     public async Task InMemoryStore_CountsWithinWindowAndResetsAfterIt()
     {
