@@ -15,8 +15,16 @@ description = "Run tests"
 
 [tasks.run]
 run = "dotnet run --project src/Gateway.Api/Gateway.Api.csproj"
+# Loads the repo-root .env (skipped when missing); .env values override exported ones.
+env = { _.file = ".env", Jwt__MetadataAddress = "{{ env.Jwt__MetadataAddress | default(value='http://localhost:5001/.well-known/openid-configuration') }}" }
 description = "Run gateway locally"
 
 [tasks.verify]
 run = "ls -1 ../job-platform-*/.env | wc -l"
 description = "Verify env sync"
+
+[tasks.sync-env]
+description = "Sync env from infra"
+run = "bash ../job-platform-infra/scripts/sync-env.sh dev"
+# On Windows a bare `bash` can resolve to WSL; a git alias runs the script in Git's own bash.
+run_windows = 'git -c "alias.syncenv=!bash ../job-platform-infra/scripts/sync-env.sh" syncenv dev'
