@@ -76,6 +76,37 @@ public sealed class GatewayRoutingTests : IAsyncLifetime
                 });
                 return;
             }
+            if (ctx.Request.Path == "/mcp")
+            {
+                foreach (var header in ctx.Request.Headers)
+                {
+                    if (header.Key.StartsWith("Mcp-", StringComparison.OrdinalIgnoreCase) || header.Key == "Last-Event-ID")
+                        ctx.Response.Headers[$"X-Seen-{header.Key}"] = header.Value;
+                }
+                ctx.Response.Headers["Mcp-Session-Id"] = "session-1";
+                if (ctx.Request.Method == HttpMethods.Delete)
+                    return;
+                if (!ctx.Request.Headers.ContainsKey("Authorization"))
+                {
+                    ctx.Response.StatusCode = StatusCodes.Status401Unauthorized;
+                    ctx.Response.Headers.WWWAuthenticate = McpChallenge;
+                    return;
+                }
+                ctx.Response.ContentType = "text/event-stream";
+                ctx.Response.Headers["X-Seen-Authorization"] = ctx.Request.Headers.Authorization.ToString();
+                await ctx.Response.WriteAsync("event: message\ndata: {}\n\n");
+                await ctx.Response.Body.FlushAsync();
+                await _sseGate.Task.WaitAsync(TimeSpan.FromSeconds(10));
+                return;
+            }
+            if (ctx.Request.Path == "/api/internal/email/inbound")
+            {
+                ctx.Response.Headers["X-Seen-Signature"] = ctx.Request.Headers["X-Email-Signature"].ToString();
+                ctx.Response.Headers["X-Seen-Timestamp"] = ctx.Request.Headers["X-Email-Timestamp"].ToString();
+                ctx.Response.ContentType = ctx.Request.ContentType;
+                await ctx.Request.Body.CopyToAsync(ctx.Response.Body);
+                return;
+            }
             ctx.Response.StatusCode = StatusCodes.Status200OK;
             await ctx.Response.WriteAsJsonAsync(new
             {
@@ -95,6 +126,7 @@ public sealed class GatewayRoutingTests : IAsyncLifetime
         Environment.SetEnvironmentVariable("GATEWAY_UPSTREAM_JOB", _stubAddress);
         Environment.SetEnvironmentVariable("GATEWAY_UPSTREAM_AI", _stubAddress);
         Environment.SetEnvironmentVariable("GATEWAY_UPSTREAM_SEARCH", _stubAddress);
+        Environment.SetEnvironmentVariable("GATEWAY_UPSTREAM_MCP", _stubAddress);
 
         _factory = new GatewayTestFactory();
     }
@@ -109,6 +141,7 @@ public sealed class GatewayRoutingTests : IAsyncLifetime
         Environment.SetEnvironmentVariable("GATEWAY_UPSTREAM_JOB", null);
         Environment.SetEnvironmentVariable("GATEWAY_UPSTREAM_AI", null);
         Environment.SetEnvironmentVariable("GATEWAY_UPSTREAM_SEARCH", null);
+        Environment.SetEnvironmentVariable("GATEWAY_UPSTREAM_MCP", null);
         await _stub.DisposeAsync();
     }
 
@@ -217,7 +250,7 @@ public sealed class GatewayRoutingTests : IAsyncLifetime
         var body = await response.Content.ReadAsStringAsync();
         using var json = System.Text.Json.JsonDocument.Parse(body);
         var services = json.RootElement.GetProperty("services");
-        Assert.Equal(7, services.GetArrayLength());
+        Assert.Equal(8, services.GetArrayLength());
         foreach (var service in services.EnumerateArray())
         {
             Assert.True(service.TryGetProperty("name", out _));
@@ -969,11 +1002,228 @@ public sealed class GatewayRoutingTests : IAsyncLifetime
     }
 
     [Fact]
-    public void RouteConfig_NoRouteMatchesInternalPaths()
+    public void RouteConfig_OnlyTheSignedEmailWebhookMatchesAnInternalPath()
     {
         var config = _factory.Services.GetRequiredService<IProxyConfigProvider>().GetConfig();
 
-        Assert.DoesNotContain(config.Routes, r => r.Match.Path?.StartsWith("/api/internal", StringComparison.Ordinal) == true);
+        var internalRoute = Assert.Single(
+            config.Routes, r => r.Match.Path?.StartsWith("/api/internal", StringComparison.Ordinal) == true);
+        Assert.Equal("/api/internal/email/inbound", internalRoute.Match.Path);
+        Assert.Equal(["POST"], internalRoute.Match.Methods);
+    }
+
+    // ---- MCP platform (SRS Part 11) ----------------------------------------------
+
+    private const string McpChallenge =
+        "Bearer resource_metadata=\"https://jobs.test/.well-known/oauth-protected-resource/mcp\"";
+
+    [Theory]
+    [InlineData("GET", "/.well-known/oauth-authorization-server")]
+    [InlineData("GET", "/.well-known/oauth-protected-resource")]
+    [InlineData("GET", "/.well-known/oauth-protected-resource/mcp")]
+    [InlineData("GET", "/oauth/authorize?client_id=a")]
+    [InlineData("POST", "/oauth/authorize/login")]
+    [InlineData("POST", "/oauth/register")]
+    [InlineData("POST", "/oauth/token")]
+    public async Task OAuthRoutes_AreAnonymousAndForwardedUnchanged(string method, string path)
+    {
+        using var client = CreateClient();
+
+        var response = await client.SendAsync(Request(method, path, role: null));
+
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        Assert.Contains($"{method} {path.Split('?')[0]}", _forwarded);
+    }
+
+    [Theory]
+    [InlineData("/.well-known/openid-configuration")]
+    [InlineData("/.well-known/jwks.json")]
+    [InlineData("/api/internal/companies/6f1b2c3d-0000-4000-8000-000000000002/members")]
+    [InlineData("/api/internal/email")]
+    [InlineData("/api/internal/email/inbound/extra")]
+    public async Task OtherWellKnownAndInternalPaths_AreNotRouted(string path)
+    {
+        using var client = CreateClient();
+
+        var response = await client.PostAsync(path, new StringContent("{}"));
+
+        Assert.Equal(HttpStatusCode.NotFound, response.StatusCode);
+        Assert.Empty(_forwarded);
+    }
+
+    [Fact]
+    public async Task OAuthPages_MayLoadTheirOwnAssets_AndOtherResponsesMayNot()
+    {
+        using var client = CreateClient();
+
+        var consent = await client.GetAsync("/oauth/authorize");
+        var api = await client.GetAsync("/api/jobs");
+
+        var policy = Assert.Single(consent.Headers.GetValues("Content-Security-Policy"));
+        Assert.Contains("style-src 'self'; font-src 'self'; img-src 'self'", policy);
+        Assert.DoesNotContain("unsafe", policy);
+        Assert.Equal(
+            "default-src 'none'; frame-ancestors 'none'",
+            Assert.Single(api.Headers.GetValues("Content-Security-Policy")));
+    }
+
+    [Fact]
+    public async Task Mcp_WithoutToken_PassesTheServersOwnChallengeThrough()
+    {
+        using var client = CreateClient();
+
+        var response = await client.PostAsync("/mcp", JsonContent.Create(new { jsonrpc = "2.0" }));
+
+        Assert.Equal(HttpStatusCode.Unauthorized, response.StatusCode);
+        Assert.Equal(McpChallenge, response.Headers.WwwAuthenticate.ToString());
+        Assert.Contains("POST /mcp", _forwarded);
+    }
+
+    [Fact]
+    public async Task Mcp_ForwardsTheMcpAudienceTokenAndStreamsTheAnswer()
+    {
+        using var client = CreateClient();
+        var token = CreateToken(audience: "https://jobs.test/mcp");
+        using var request = new HttpRequestMessage(HttpMethod.Post, "/mcp") { Content = JsonContent.Create(new { }) };
+        request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token);
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+
+        using var response = await client.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, cts.Token);
+
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        Assert.Equal($"Bearer {token}", Assert.Single(response.Headers.GetValues("X-Seen-Authorization")));
+        await using var stream = await response.Content.ReadAsStreamAsync(cts.Token);
+        using var reader = new StreamReader(stream);
+        Assert.Equal("event: message", await reader.ReadLineAsync(cts.Token));
+        Assert.False(_sseGate.Task.IsCompleted);
+        _sseGate.SetResult();
+    }
+
+    [Fact]
+    public async Task Mcp_ForwardsProtocolHeadersInBothDirections()
+    {
+        using var client = CreateClient();
+        using var request = new HttpRequestMessage(HttpMethod.Delete, "/mcp");
+        request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", CreateToken(audience: "https://jobs.test/mcp"));
+        var sent = new Dictionary<string, string>
+        {
+            ["Mcp-Session-Id"] = "session-1",
+            ["Mcp-Protocol-Version"] = "2025-11-25",
+            ["Mcp-Method"] = "tools/call",
+            ["Mcp-Name"] = "jobs_search",
+            ["Last-Event-ID"] = "42",
+        };
+        foreach (var (name, value) in sent)
+            request.Headers.Add(name, value);
+
+        var response = await client.SendAsync(request);
+
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        Assert.Contains("DELETE /mcp", _forwarded);
+        Assert.All(sent, header => Assert.Equal(
+            header.Value, Assert.Single(response.Headers.GetValues($"X-Seen-{header.Key}"))));
+        Assert.Equal("session-1", Assert.Single(response.Headers.GetValues("Mcp-Session-Id")));
+    }
+
+    [Fact]
+    public void Mcp_ClusterTargetsPort5007_WithoutBufferingOrIdleTimeout()
+    {
+        using var factory = new GatewayTestFactory();
+        Environment.SetEnvironmentVariable("GATEWAY_UPSTREAM_MCP", null);
+        var cluster = factory.Services.GetRequiredService<IProxyConfigProvider>().GetConfig()
+            .Clusters.Single(c => c.ClusterId == "mcp");
+
+        Assert.Equal("http://localhost:5007", cluster.Destinations!.Values.Single().Address);
+        Assert.Equal(Timeout.InfiniteTimeSpan, cluster.HttpRequest!.ActivityTimeout);
+        Assert.False(cluster.HttpRequest.AllowResponseBuffering);
+    }
+
+    [Fact]
+    public async Task McpAudienceToken_IsRefusedByRestRoutes()
+    {
+        using var client = CreateClient();
+        client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue(
+            "Bearer", CreateToken(audience: "https://jobs.test/mcp"));
+
+        var response = await client.GetAsync("/api/profiles/me");
+
+        Assert.Equal(HttpStatusCode.Unauthorized, response.StatusCode);
+    }
+
+    [Fact]
+    public async Task InboundEmail_IsAnonymous_AndKeepsTheRawBodyAndSignatureHeaders()
+    {
+        using var client = CreateClient();
+        // Spacing and key order matter to the signature, so the bytes must arrive untouched.
+        var body = Encoding.UTF8.GetBytes("{ \"b\": 2,\r\n  \"a\": \"Đ\" }");
+        using var request = new HttpRequestMessage(HttpMethod.Post, "/api/internal/email/inbound")
+        {
+            Content = new ByteArrayContent(body),
+        };
+        request.Content.Headers.ContentType = new MediaTypeHeaderValue("application/json");
+        request.Headers.Add("X-Email-Signature", "sha256=abc123");
+        request.Headers.Add("X-Email-Timestamp", "1766000000");
+
+        var response = await client.SendAsync(request);
+
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        Assert.Equal(body, await response.Content.ReadAsByteArrayAsync());
+        Assert.Equal("sha256=abc123", Assert.Single(response.Headers.GetValues("X-Seen-Signature")));
+        Assert.Equal("1766000000", Assert.Single(response.Headers.GetValues("X-Seen-Timestamp")));
+    }
+
+    [Fact]
+    public async Task SavedJobs_NeedAToken()
+    {
+        using var client = CreateClient();
+
+        var anonymous = await client.SendAsync(Request("GET", "/api/saved-jobs", role: null));
+        var signedIn = await client.SendAsync(Request("PUT", "/api/saved-jobs/6f1b2c3d", "User"));
+
+        Assert.Equal(HttpStatusCode.Unauthorized, anonymous.StatusCode);
+        Assert.Equal(HttpStatusCode.OK, signedIn.StatusCode);
+        Assert.Contains("PUT /api/saved-jobs/6f1b2c3d", _forwarded);
+    }
+
+    [Fact]
+    public async Task JobActivity_IsNotCapturedByThePublicJobsRoute()
+    {
+        using var client = CreateClient();
+        const string path = "/api/jobs/6f1b2c3d-0000-4000-8000-000000000003/activity";
+
+        var anonymous = await client.SendAsync(Request("GET", path, role: null));
+        var signedIn = await client.SendAsync(Request("GET", path, "Recruiter"));
+
+        Assert.Equal(HttpStatusCode.Unauthorized, anonymous.StatusCode);
+        Assert.Equal(HttpStatusCode.OK, signedIn.StatusCode);
+        Assert.Contains($"GET {path}", _forwarded);
+    }
+
+    [Fact]
+    public async Task RateLimit_CountsSignedInUsersSeparately_AndAnonymousCallersByAddress()
+    {
+        using var limited = new GatewayTestFactory().WithWebHostBuilder(
+            builder => builder.UseSetting("GATEWAY_RATE_LIMIT_PER_MINUTE", "2"));
+        using var client = limited.CreateClient();
+        async Task<HttpStatusCode> Send(string? bearer)
+        {
+            var request = new HttpRequestMessage(HttpMethod.Get, "/api/jobs");
+            if (bearer is not null)
+                request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", bearer);
+            return (await client.SendAsync(request)).StatusCode;
+        }
+        var first = CreateToken(sub: "user-a");
+        var second = CreateToken(sub: "user-b");
+
+        Assert.Equal(HttpStatusCode.OK, await Send(first));
+        Assert.Equal(HttpStatusCode.OK, await Send(first));
+        Assert.Equal(HttpStatusCode.TooManyRequests, await Send(first));
+        Assert.Equal(HttpStatusCode.OK, await Send(second));
+        Assert.Equal(HttpStatusCode.OK, await Send(null));
+        Assert.Equal(HttpStatusCode.OK, await Send(null));
+        Assert.Equal(HttpStatusCode.TooManyRequests, await Send(null));
+        // A forged token is not an identity: it falls in the anonymous bucket.
+        Assert.Equal(HttpStatusCode.TooManyRequests, await Send(CreateToken(sub: "user-c", signingKey: TestSigningKeys.Foreign)));
     }
 
     // ---- Search: index writes are internal-only and must not be routed through the public gateway ----
