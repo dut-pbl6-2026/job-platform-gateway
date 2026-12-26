@@ -8,8 +8,8 @@ Prerequisites: `mise`, a running auth-svc, and `GITHUB_TOKEN` with `read:package
 
 ```bash
 mise trust && mise install
-export Jwt__MetadataAddress=http://localhost:5001/.well-known/openid-configuration
-mise run run          # http://localhost:5194/health
+mise run sync-env     # optional: writes .env with the dev values
+mise run run          # http://localhost:5000/health
 ```
 
 ## Test
@@ -19,6 +19,8 @@ mise run build && mise run test && mise run format
 ```
 
 ## Configuration
+
+`mise run run` loads the repo-root `.env` if it exists (its values override exported variables); a bare `dotnet run` does not. `mise run sync-env` (with the infra repo cloned next to this one; Git for Windows on Windows) writes `.env` with the dev values. It also defaults `Jwt__MetadataAddress` to the local auth-svc.
 
 | Variable | Notes |
 |---|---|
