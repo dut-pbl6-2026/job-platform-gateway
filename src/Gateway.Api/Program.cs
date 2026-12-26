@@ -99,6 +99,12 @@ builder.Services.AddAuthentication(JwtBearerDefaults.AuthenticationScheme)
         // Reject access tokens issued before the user's revocation instant (written by auth-svc).
         o.Events = new JwtBearerEvents
         {
+            // Web cookie mode: the access token is an HttpOnly cookie (see AccessTokenCookie).
+            OnMessageReceived = context =>
+            {
+                context.Token ??= AccessTokenCookie.Read(context.Request);
+                return Task.CompletedTask;
+            },
             OnTokenValidated = async context =>
             {
                 if (!JwtClaimChecks.HasKidAndSubject(context.SecurityToken, context.Principal))
@@ -183,6 +189,12 @@ builder.Services.AddReverseProxy()
             utc.ProxyRequest.Headers.Remove("X-User-Company");
             utc.ProxyRequest.Headers.Remove("X-User-Email");
             utc.ProxyRequest.Headers.Remove("X-User-Name");
+
+            // Web cookie mode: upstream services read the bearer header, not the cookie.
+            if (AccessTokenCookie.Read(utc.HttpContext.Request) is { } cookieToken)
+            {
+                utc.ProxyRequest.Headers.Authorization = new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", cookieToken);
+            }
 
             // Propagate the (validated/generated) correlation id to upstream services.
             utc.ProxyRequest.Headers.Remove(CorrelationIdMiddleware.HeaderName);
