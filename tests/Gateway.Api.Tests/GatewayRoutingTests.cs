@@ -658,6 +658,8 @@ public sealed class GatewayRoutingTests : IAsyncLifetime
         { "GET", "/api/jobs/recruiter" },
         { "PUT", "/api/jobs/6f1b2c3d-0000-4000-8000-000000000001" },
         { "DELETE", "/api/jobs/6f1b2c3d-0000-4000-8000-000000000001" },
+        { "POST", "/api/jobs/6f1b2c3d-0000-4000-8000-000000000001/close" },
+        { "POST", "/api/jobs/6f1b2c3d-0000-4000-8000-000000000001/reopen" },
         { "POST", "/api/companies" },
         { "PUT", "/api/companies/6f1b2c3d-0000-4000-8000-000000000002" },
         { "POST", "/api/companies/6f1b2c3d-0000-4000-8000-000000000002/invite-codes" },
@@ -781,7 +783,7 @@ public sealed class GatewayRoutingTests : IAsyncLifetime
     {
         var routes = _factory.Services.GetRequiredService<IProxyConfigProvider>()
             .GetConfig().Routes.ToDictionary(r => r.RouteId);
-        foreach (var id in new[] { "jobs-create", "jobs-recruiter", "jobs-write", "companies-create", "companies-update", "companies-join-requests", "companies-join-requests-decide" })
+        foreach (var id in new[] { "jobs-create", "jobs-recruiter", "jobs-write", "jobs-close", "jobs-reopen", "companies-create", "companies-update", "companies-join-requests", "companies-join-requests-decide" })
             Assert.Equal("Recruiter", routes[id].AuthorizationPolicy);
         foreach (var id in new[] { "companies-me-join-request", "companies-me-join-request-escalate" })
             Assert.Equal("Authenticated", routes[id].AuthorizationPolicy);
