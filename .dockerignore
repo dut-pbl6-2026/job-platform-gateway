@@ -45,5 +45,6 @@ coverage/
 local-feed/
 
 # Not needed by the build
+AGENTS.md
 README.md
 tests/
