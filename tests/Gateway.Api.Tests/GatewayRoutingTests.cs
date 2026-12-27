@@ -340,7 +340,12 @@ public sealed class GatewayRoutingTests : IAsyncLifetime
         using var client = CreateClient();
         var userId = Guid.NewGuid();
 
-        // PROFILE-01-06: GET /api/profiles/{userId:guid} is public (no PII).
+        // SEC-08: align gateway policy with profile-svc's RequireAuthorization().
+        var unauthResponse = await client.GetAsync($"/api/profiles/{userId}");
+        Assert.Equal(HttpStatusCode.Unauthorized, unauthResponse.StatusCode);
+
+        client.DefaultRequestHeaders.Authorization =
+            new AuthenticationHeaderValue("Bearer", CreateToken(sub: "user-1", role: "User"));
         var response = await client.GetAsync($"/api/profiles/{userId}");
 
         Assert.Equal(HttpStatusCode.OK, response.StatusCode);
@@ -548,10 +553,10 @@ public sealed class GatewayRoutingTests : IAsyncLifetime
         // apps catch-all stays protected.
         Assert.Null(routes["app-status-flow"].AuthorizationPolicy);
 
-        // PROFILE-01-06: GET /api/profiles/{userId:guid} stays anonymous while
-        // the profiles catch-all (/me, skills, experiences, ...) stays protected.
+        // SEC-08: GET /api/profiles/{userId:guid} requires authentication at the gateway,
+        // matching profile-svc's RequireAuthorization() policy.
         Assert.Equal("profile", routes["public-profile"].ClusterId);
-        Assert.Null(routes["public-profile"].AuthorizationPolicy);
+        Assert.Equal("Authenticated", routes["public-profile"].AuthorizationPolicy);
         Assert.Equal("/api/profiles/{userId:guid}", routes["public-profile"].Match.Path);
 
         var clusters = config.Clusters.ToDictionary(c => c.ClusterId);
@@ -587,20 +592,30 @@ public sealed class GatewayRoutingTests : IAsyncLifetime
     public async Task AiScoreResume_WithToken_ForwardsMultipartPathUnchanged()
     {
         using var client = CreateClient();
-        client.DefaultRequestHeaders.Authorization =
-            new AuthenticationHeaderValue("Bearer", CreateToken(sub: "cand-1", role: "User"));
         using var form = new MultipartFormDataContent
         {
             { new ByteArrayContent(new byte[1024]), "cv_file", "cv.pdf" },
             { new StringContent(Guid.NewGuid().ToString()), "job_id" }
         };
 
-        var response = await client.PostAsync("/api/ai/score-resume", form);
+        client.DefaultRequestHeaders.Authorization =
+            new AuthenticationHeaderValue("Bearer", CreateToken(sub: "cand-1", role: "User"));
+        var forbidden = await client.PostAsync("/api/ai/score-resume", form);
+        Assert.Equal(HttpStatusCode.Forbidden, forbidden.StatusCode);
+
+        using var recruiterForm = new MultipartFormDataContent
+        {
+            { new ByteArrayContent(new byte[1024]), "cv_file", "cv.pdf" },
+            { new StringContent(Guid.NewGuid().ToString()), "job_id" }
+        };
+        client.DefaultRequestHeaders.Authorization =
+            new AuthenticationHeaderValue("Bearer", CreateToken(sub: "rec-1", role: "Recruiter"));
+        var response = await client.PostAsync("/api/ai/score-resume", recruiterForm);
 
         Assert.Equal(HttpStatusCode.OK, response.StatusCode);
         var body = await response.Content.ReadAsStringAsync();
         Assert.Contains("\"path\":\"/api/ai/score-resume\"", body);
-        Assert.Contains("\"userId\":\"cand-1\"", body);
+        Assert.Contains("\"userId\":\"rec-1\"", body);
     }
 
     [Fact]
@@ -1333,6 +1348,24 @@ public sealed class GatewayRoutingTests : IAsyncLifetime
         var response = await client.GetAsync("/api/profiles/me");
 
         Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+    }
+
+    [Fact]
+    public async Task RevokedJti_RejectsOnlyThatToken_Returns401()
+    {
+        var userId = Guid.NewGuid().ToString();
+        var token1 = CreateToken(sub: userId);
+        var token2 = CreateToken(sub: userId);
+        var jti1 = new JwtSecurityTokenHandler().ReadJwtToken(token1).Id;
+        var cache = _factory.Services.GetRequiredService<IDistributedCache>();
+        await cache.SetStringAsync($"job-platform:auth:revoked-jti:{jti1}", "1");
+
+        using var client = CreateClient();
+        client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", token1);
+        Assert.Equal(HttpStatusCode.Unauthorized, (await client.GetAsync("/api/profiles/me")).StatusCode);
+
+        client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", token2);
+        Assert.Equal(HttpStatusCode.OK, (await client.GetAsync("/api/profiles/me")).StatusCode);
     }
 
     // ---- GET /api/search/jobs/semantic: raw kNN evaluation endpoint, admins only (each call runs the embedding model) ----
