@@ -7,6 +7,7 @@ using SharedKernel;
 using Yarp.ReverseProxy.Transforms;
 using System.Security.Claims;
 using OpenTelemetry.Metrics;
+using Microsoft.Extensions.Caching.Distributed;
 using Gateway.Api.Auth;
 using Gateway.Api.Network;
 using Gateway.Api.RateLimiting;
@@ -113,9 +114,26 @@ builder.Services.AddAuthentication(JwtBearerDefaults.AuthenticationScheme)
                     return;
                 }
                 var store = context.HttpContext.RequestServices.GetRequiredService<ITokenRevocationStore>();
+                var cache = context.HttpContext.RequestServices.GetRequiredService<Microsoft.Extensions.Caching.Distributed.IDistributedCache>();
                 var logger = context.HttpContext.RequestServices
                     .GetRequiredService<ILoggerFactory>()
                     .CreateLogger("TokenRevocation");
+                var jti = context.Principal?.FindFirst(System.IdentityModel.Tokens.Jwt.JwtRegisteredClaimNames.Jti)?.Value;
+                if (!string.IsNullOrWhiteSpace(jti))
+                {
+                    try
+                    {
+                        if (await cache.GetStringAsync($"job-platform:auth:revoked-jti:{jti}", context.HttpContext.RequestAborted) is not null)
+                        {
+                            context.Fail("Access token revoked");
+                            return;
+                        }
+                    }
+                    catch (Exception ex)
+                    {
+                        logger.LogWarning(ex, "Per-token revocation check failed for jti {Jti}", jti);
+                    }
+                }
                 if (await TokenRevocation.IsRevokedAsync(context.Principal, store, logger, context.HttpContext.RequestAborted))
                     context.Fail("Access token revoked");
             }
@@ -129,6 +147,7 @@ builder.Services.AddAuthorizationBuilder()
     .AddPolicy("Admin", policy => policy.RequireClaim(ClaimTypes.Role, "Admin"))
     // Role names mirror auth-svc ("User" = candidate, "Recruiter") and job-svc's own checks.
     .AddPolicy("Recruiter", policy => policy.RequireClaim(ClaimTypes.Role, "Recruiter"))
+    .AddPolicy("RecruiterOrAdmin", policy => policy.RequireClaim(ClaimTypes.Role, "Recruiter", "Admin"))
     .AddPolicy("User", policy => policy.RequireClaim(ClaimTypes.Role, "User"));
 
 // ForwardedHeaders: only the proxy network in ForwardedHeaders:KnownNetworks may set
