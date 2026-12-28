@@ -554,10 +554,14 @@ public sealed class GatewayRoutingTests : IAsyncLifetime
         // apps catch-all stays protected.
         Assert.Null(routes["app-status-flow"].AuthorizationPolicy);
 
-        // SEC-08: GET /api/profiles/{userId:guid} is a public, PII-free profile; guests may read it.
+        // SEC-08: GET /api/profiles/{userId} is a public, PII-free profile; guests may read it.
+        // /api/profiles/me stays authenticated through its exact route, which wins over the parameter route.
         Assert.Equal("profile", routes["public-profile"].ClusterId);
         Assert.Null(routes["public-profile"].AuthorizationPolicy);
-        Assert.Equal("/api/profiles/{userId:guid}", routes["public-profile"].Match.Path);
+        Assert.Equal("/api/profiles/{userId}", routes["public-profile"].Match.Path);
+        Assert.Equal("profile", routes["profile-me"].ClusterId);
+        Assert.Equal("Authenticated", routes["profile-me"].AuthorizationPolicy);
+        Assert.Equal("/api/profiles/me", routes["profile-me"].Match.Path);
 
         var clusters = config.Clusters.ToDictionary(c => c.ClusterId);
         Assert.True(clusters.ContainsKey("app"));
