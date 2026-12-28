@@ -63,7 +63,7 @@ public class RouteContractTests : IClassFixture<GatewayTestFactory>
             "pipeline-stages|app|/api/pipeline-stages/{**catch-all}||Authenticated|",
             "profile-avatars|profile|/api/profiles/avatars/{**catch-all}|GET|HEAD||-1",
             "profiles|profile|/api/profiles/{**catch-all}||Authenticated|",
-            "public-profile|profile|/api/profiles/{userId:guid}|GET|Authenticated|",
+            "public-profile|profile|/api/profiles/{userId:guid}|GET||",
             "saved-jobs|job|/api/saved-jobs/{**catch-all}||Authenticated|",
             "search|search|/api/search/{**catch-all}|GET|HEAD||",
             "search-semantic|search|/api/search/jobs/semantic|GET|HEAD|Admin|-1",
