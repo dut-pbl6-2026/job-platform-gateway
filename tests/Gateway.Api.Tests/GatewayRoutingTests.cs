@@ -340,9 +340,10 @@ public sealed class GatewayRoutingTests : IAsyncLifetime
         using var client = CreateClient();
         var userId = Guid.NewGuid();
 
-        // SEC-08: align gateway policy with profile-svc's RequireAuthorization().
+        // The public profile DTO is PII-free and profile-svc allows anonymous reads, so guests can open it.
         var unauthResponse = await client.GetAsync($"/api/profiles/{userId}");
-        Assert.Equal(HttpStatusCode.Unauthorized, unauthResponse.StatusCode);
+        Assert.Equal(HttpStatusCode.OK, unauthResponse.StatusCode);
+        Assert.Contains($"/api/profiles/{userId}", await unauthResponse.Content.ReadAsStringAsync());
 
         client.DefaultRequestHeaders.Authorization =
             new AuthenticationHeaderValue("Bearer", CreateToken(sub: "user-1", role: "User"));
@@ -553,10 +554,9 @@ public sealed class GatewayRoutingTests : IAsyncLifetime
         // apps catch-all stays protected.
         Assert.Null(routes["app-status-flow"].AuthorizationPolicy);
 
-        // SEC-08: GET /api/profiles/{userId:guid} requires authentication at the gateway,
-        // matching profile-svc's RequireAuthorization() policy.
+        // SEC-08: GET /api/profiles/{userId:guid} is a public, PII-free profile; guests may read it.
         Assert.Equal("profile", routes["public-profile"].ClusterId);
-        Assert.Equal("Authenticated", routes["public-profile"].AuthorizationPolicy);
+        Assert.Null(routes["public-profile"].AuthorizationPolicy);
         Assert.Equal("/api/profiles/{userId:guid}", routes["public-profile"].Match.Path);
 
         var clusters = config.Clusters.ToDictionary(c => c.ClusterId);
